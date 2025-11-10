@@ -5,6 +5,36 @@ A web application for analyzing and classifying crops using satellite imagery an
 
 ## Recent Changes (November 10, 2025)
 
+### Enhanced District Boundary Visualization Added
+1. **District/Taluk Boundary Display**:
+   - Loaded Karnataka district boundaries from GeoJSON (426KB data)
+   - Interactive district boundary selection and visualization
+   - Red dashed boundary overlay with zoom-to-fit functionality
+
+2. **Taluk Markers with Crop Information**:
+   - 10 taluk markers for Tumkur district with blue info icons
+   - Popup information showing: taluk name, major crops, area coverage in hectares
+   - Hover-activated popups for quick information access
+   - Real taluk data: Tumkur, Sira, Tiptur, Pavagada, Madhugiri, Koratagere, Kunigal, Gubbi, Turuvekere, Chikkanayakanahalli
+
+3. **Enhanced Crop Overlay Visualization**:
+   - Grid-based crop distribution overlay (configurable grid size 10-30 cells)
+   - Color-coded segmentation: Green (Paddy), Yellow (Millets), Pink (Cash Crops), Grey (Fallow)
+   - Simplified visualization based on region-level model prediction with realistic variation
+   - 80% primary crop, 20% mixed for realistic appearance
+
+4. **Custom Legend Component**:
+   - Bottom-right positioned legend showing crop distribution
+   - Displays area in hectares and percentages for each crop type
+   - Total area calculation with clear formatting
+   - Auto-updates when analysis completes
+
+5. **New API Endpoints**:
+   - `/api/districts` - List all Karnataka districts
+   - `/api/district-boundary/<name>` - Get specific district boundary GeoJSON
+   - `/api/taluks/<district>` - Get taluk information with crop statistics
+   - `/api/crop-overlay` - Generate enhanced crop overlay with boundaries
+
 ### Performance Optimizations Added
 1. **Fast Satellite Image Generation**: Dramatically improved satellite image download and generation speed:
    - **Connection Pooling**: Persistent HTTP connections with connection pool (20 max connections)

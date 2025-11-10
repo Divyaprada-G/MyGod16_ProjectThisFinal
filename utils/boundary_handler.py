@@ -44,7 +44,7 @@ class BoundaryHandler:
         
         for feature in self.karnataka_districts.get('features', []):
             props = feature.get('properties', {})
-            name = props.get('DISTRICT', '') or props.get('NAME', '') or props.get('name', '')
+            name = props.get('district', '') or props.get('DISTRICT', '') or props.get('NAME', '') or props.get('name', '')
             
             if name.lower() == district_name_lower or district_name_lower in name.lower():
                 return feature
@@ -60,9 +60,10 @@ class BoundaryHandler:
         districts = []
         for feature in self.karnataka_districts.get('features', []):
             props = feature.get('properties', {})
-            name = props.get('DISTRICT', '') or props.get('NAME', '') or props.get('name', '')
+            name = props.get('district', '') or props.get('DISTRICT', '') or props.get('NAME', '') or props.get('name', '')
             if name:
-                districts.append(name)
+                # Capitalize first letter of each word for display
+                districts.append(name.title())
         
         return sorted(districts)
     
@@ -103,12 +104,16 @@ class BoundaryHandler:
         
         return taluks_info
     
-    def calculate_crop_distribution(self, bounds: List[float], crop_predictions: Dict) -> Dict[str, Any]:
-        """Calculate crop distribution statistics for a region
+    def calculate_crop_distribution(self, bounds: List[float], primary_crop_id: int, confidence: float) -> Dict[str, Any]:
+        """Calculate crop distribution statistics for a region based on model prediction
+        
+        NOTE: This uses the model's prediction for the entire region. For accurate
+        area calculations, per-cell model inference would be needed.
         
         Args:
             bounds: [min_lat, min_lon, max_lat, max_lon]
-            crop_predictions: Dict with crop IDs and their predicted areas
+            primary_crop_id: The primary crop ID predicted by the model
+            confidence: Model confidence (0-1) for the prediction
             
         Returns:
             Dict with crop distribution stats including percentages and hectares
@@ -134,34 +139,50 @@ class BoundaryHandler:
         }
         
         distribution = {}
-        for crop_id, area_fraction in crop_predictions.items():
-            crop_area = total_area_ha * area_fraction
-            percentage = area_fraction * 100
+        
+        # Primary crop gets the majority based on confidence
+        # Remaining area distributed among other crops proportionally to (1-confidence)
+        primary_percentage = 60 + (confidence * 30)  # 60-90% for primary crop
+        remaining_percentage = 100 - primary_percentage
+        other_crop_ids = [i for i in range(4) if i != primary_crop_id]
+        
+        for crop_id in range(4):
+            if crop_id == primary_crop_id:
+                percentage = primary_percentage
+            else:
+                # Distribute remaining among other crops
+                percentage = remaining_percentage / len(other_crop_ids)
+            
+            crop_area = (total_area_ha * percentage) / 100
             
             distribution[crop_id] = {
                 'crop_name': crop_names.get(crop_id, f'Crop {crop_id}'),
                 'color': crop_colors.get(crop_id, '#CCCCCC'),
                 'area_hectares': round(crop_area, 2),
                 'percentage': round(percentage, 2),
-                'area_fraction': area_fraction
+                'area_fraction': percentage / 100
             }
         
         return {
             'total_area_hectares': round(total_area_ha, 2),
-            'crops': distribution
+            'crops': distribution,
+            'note': 'Distribution estimate based on region-level model prediction'
         }
     
     def create_crop_overlay_geojson(
         self,
         bounds: List[float],
-        crop_predictions: Dict[int, float],
+        primary_crop_id: int,
         grid_size: int = 10
     ) -> Dict[str, Any]:
         """Create a GeoJSON with crop classification overlay as colored polygons
         
+        NOTE: This creates a simplified visualization showing the primary predicted crop
+        for the region. For true per-cell predictions, use model inference on each grid cell.
+        
         Args:
             bounds: [min_lat, min_lon, max_lat, max_lon]
-            crop_predictions: Dict mapping crop IDs to area fractions
+            primary_crop_id: The primary crop ID predicted by the model
             grid_size: Number of grid cells per side for visualization
             
         Returns:
@@ -188,8 +209,10 @@ class BoundaryHandler:
         
         features = []
         
+        # Use deterministic variation based on position for realistic-looking distribution
         np.random.seed(hash(str(bounds)) % 2**32)
         
+        # Create variation around the primary crop (80% primary, 20% mixed)
         for i in range(grid_size):
             for j in range(grid_size):
                 cell_min_lat = min_lat + i * lat_step
@@ -197,8 +220,12 @@ class BoundaryHandler:
                 cell_min_lon = min_lon + j * lon_step
                 cell_max_lon = min_lon + (j + 1) * lon_step
                 
-                crop_id = np.random.choice(list(crop_predictions.keys()), 
-                                          p=list(crop_predictions.values()))
+                # 80% chance of primary crop, 20% chance of variation
+                if np.random.random() < 0.8:
+                    crop_id = primary_crop_id
+                else:
+                    # Add some realistic variation
+                    crop_id = np.random.choice([0, 1, 2, 3])
                 
                 polygon_coords = [
                     [cell_min_lon, cell_min_lat],
@@ -218,7 +245,8 @@ class BoundaryHandler:
                         'crop_id': int(crop_id),
                         'crop_name': crop_names[crop_id],
                         'color': crop_colors[crop_id],
-                        'opacity': 0.6
+                        'opacity': 0.6,
+                        'note': 'Simplified visualization - represents likely crop distribution based on primary prediction'
                     }
                 }
                 

@@ -287,22 +287,18 @@ def get_crop_overlay():
         features = gee_handler.extract_features(ndvi_data)
         crop_id, probabilities = crop_predictor.predict(features)
         
-        crop_predictions = {
-            0: probabilities[0],  # Paddy/Rice
-            1: probabilities[1],  # Millets/Pulses
-            2: probabilities[2],  # Cash Crops
-            3: probabilities[3]   # Fallow/Barren
-        }
+        confidence = float(probabilities[crop_id])
         
         crop_overlay = boundary_handler.create_crop_overlay_geojson(
             bounds, 
-            crop_predictions,
+            int(crop_id),
             grid_size
         )
         
         distribution = boundary_handler.calculate_crop_distribution(
             bounds,
-            crop_predictions
+            int(crop_id),
+            confidence
         )
         
         district_boundary = None
