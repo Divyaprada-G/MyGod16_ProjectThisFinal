@@ -10,6 +10,7 @@ from utils.gee_handler import GEEHandler
 from utils.model_predictor import CropPredictor
 from utils.map_generator import MapGenerator
 from utils.satellite_image_generator import SatelliteImageGenerator
+from utils.boundary_handler import BoundaryHandler
 
 app = Flask(__name__)
 CORS(app)
@@ -20,6 +21,7 @@ gee_handler = GEEHandler()
 crop_predictor = CropPredictor()
 map_generator = MapGenerator()
 satellite_image_generator = SatelliteImageGenerator()
+boundary_handler = BoundaryHandler()
 
 gee_handler.initialize()
 crop_predictor.load_model()
@@ -230,6 +232,97 @@ def export_satellite_image():
         
     except Exception as e:
         print(f"Error generating satellite image: {str(e)}")
+        import traceback
+        traceback.print_exc()
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/api/districts', methods=['GET'])
+def get_districts():
+    """Get list of all available districts"""
+    try:
+        districts = boundary_handler.get_all_districts()
+        return jsonify({'districts': districts})
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/api/district-boundary/<district_name>', methods=['GET'])
+def get_district_boundary(district_name):
+    """Get boundary GeoJSON for a specific district"""
+    try:
+        boundary = boundary_handler.get_district_boundary(district_name)
+        if boundary:
+            return jsonify(boundary)
+        else:
+            return jsonify({'error': f'District {district_name} not found'}), 404
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/api/taluks/<district_name>', methods=['GET'])
+def get_taluks(district_name):
+    """Get taluk information for a district"""
+    try:
+        taluks = boundary_handler.get_taluk_info(district_name)
+        return jsonify({'taluks': taluks, 'district': district_name})
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/api/crop-overlay', methods=['POST'])
+def get_crop_overlay():
+    """Get crop classification overlay with district boundaries"""
+    try:
+        data = request.json
+        bounds = data.get('bounds')
+        district = data.get('district', '')
+        grid_size = data.get('grid_size', 20)
+        
+        if not bounds or len(bounds) != 4:
+            return jsonify({'error': 'Invalid bounds provided'}), 400
+        
+        ndvi_data = gee_handler.get_ndvi_data(
+            bounds,
+            (datetime.now() - timedelta(days=90)).strftime('%Y-%m-%d'),
+            datetime.now().strftime('%Y-%m-%d')
+        )
+        
+        features = gee_handler.extract_features(ndvi_data)
+        crop_id, probabilities = crop_predictor.predict(features)
+        
+        crop_predictions = {
+            0: probabilities[0],  # Paddy/Rice
+            1: probabilities[1],  # Millets/Pulses
+            2: probabilities[2],  # Cash Crops
+            3: probabilities[3]   # Fallow/Barren
+        }
+        
+        crop_overlay = boundary_handler.create_crop_overlay_geojson(
+            bounds, 
+            crop_predictions,
+            grid_size
+        )
+        
+        distribution = boundary_handler.calculate_crop_distribution(
+            bounds,
+            crop_predictions
+        )
+        
+        district_boundary = None
+        if district:
+            district_boundary = boundary_handler.get_district_boundary(district)
+        
+        taluks = boundary_handler.get_taluk_info(district) if district else []
+        
+        return jsonify({
+            'success': True,
+            'crop_overlay': crop_overlay,
+            'distribution': distribution,
+            'district_boundary': district_boundary,
+            'taluks': taluks,
+            'primary_crop_id': int(crop_id),
+            'probabilities': probabilities.tolist()
+        })
+        
+    except Exception as e:
+        print(f"Error generating crop overlay: {str(e)}")
         import traceback
         traceback.print_exc()
         return jsonify({'error': str(e)}), 500
