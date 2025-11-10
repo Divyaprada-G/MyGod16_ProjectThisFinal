@@ -10,30 +10,40 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from functools import lru_cache
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
+import threading
 
 class SatelliteImageGenerator:
     def __init__(self):
         self.tile_size = 256
         self.satellite_tile_url = "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"
-        self.session = self._create_session()
+        self._thread_local = threading.local()
         
-    def _create_session(self):
-        """Create a requests session with connection pooling and retry logic"""
-        session = requests.Session()
-        retry_strategy = Retry(
-            total=3,
-            backoff_factor=0.3,
-            status_forcelist=[429, 500, 502, 503, 504],
-        )
-        adapter = HTTPAdapter(
-            pool_connections=20,
-            pool_maxsize=20,
-            max_retries=retry_strategy,
-            pool_block=False
-        )
-        session.mount("https://", adapter)
-        session.mount("http://", adapter)
-        return session
+    def _get_session(self):
+        """Get thread-local session with connection pooling and retry logic
+        
+        Thread-local approach ensures each ThreadPoolExecutor worker has its own
+        requests.Session (avoiding concurrent session access issues) while still
+        benefiting from connection pooling and retry logic. The global @lru_cache
+        on _fetch_tile_cached() continues to serve cached tiles across all threads,
+        bypassing session access on cache hits for maximum performance.
+        """
+        if not hasattr(self._thread_local, 'session'):
+            session = requests.Session()
+            retry_strategy = Retry(
+                total=3,
+                backoff_factor=0.3,
+                status_forcelist=[429, 500, 502, 503, 504],
+            )
+            adapter = HTTPAdapter(
+                pool_connections=10,
+                pool_maxsize=10,
+                max_retries=retry_strategy,
+                pool_block=False
+            )
+            session.mount("https://", adapter)
+            session.mount("http://", adapter)
+            self._thread_local.session = session
+        return self._thread_local.session
         
     def generate_annotated_satellite_image(
         self,
@@ -92,7 +102,8 @@ class SatelliteImageGenerator:
         """Fetch and cache individual tile"""
         try:
             tile_url = self.satellite_tile_url.format(z=z, y=y, x=x)
-            response = self.session.get(tile_url, timeout=3)
+            session = self._get_session()
+            response = session.get(tile_url, timeout=3)
             if response.status_code == 200:
                 return response.content
         except Exception as e:
