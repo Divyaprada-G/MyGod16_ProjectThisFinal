@@ -161,7 +161,7 @@ class SatelliteImageGenerator:
             cropped = composite
         
         if cropped.size != (target_width, target_height):
-            cropped = cropped.resize((target_width, target_height), Image.Resampling.LANCZOS)
+            cropped = cropped.resize((target_width, target_height), Image.Resampling.BILINEAR)
         
         return cropped
     

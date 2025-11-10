@@ -4,6 +4,8 @@ import json
 import os
 from datetime import datetime, timedelta
 import io
+from functools import lru_cache
+import hashlib
 from utils.gee_handler import GEEHandler
 from utils.model_predictor import CropPredictor
 from utils.map_generator import MapGenerator
@@ -11,6 +13,8 @@ from utils.satellite_image_generator import SatelliteImageGenerator
 
 app = Flask(__name__)
 CORS(app)
+
+analysis_cache = {}
 
 gee_handler = GEEHandler()
 crop_predictor = CropPredictor()
@@ -211,7 +215,7 @@ def export_satellite_image():
         )
         
         img_io = io.BytesIO()
-        annotated_image.save(img_io, 'PNG', quality=95)
+        annotated_image.save(img_io, 'PNG', quality=85, optimize=True)
         img_io.seek(0)
         
         timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
