@@ -1,0 +1,235 @@
+from flask import Flask, render_template, request, jsonify, send_file
+from flask_cors import CORS
+import json
+import os
+from datetime import datetime, timedelta
+import io
+from utils.gee_handler import GEEHandler
+from utils.model_predictor import CropPredictor
+from utils.map_generator import MapGenerator
+from utils.satellite_image_generator import SatelliteImageGenerator
+
+app = Flask(__name__)
+CORS(app)
+
+gee_handler = GEEHandler()
+crop_predictor = CropPredictor()
+map_generator = MapGenerator()
+satellite_image_generator = SatelliteImageGenerator()
+
+gee_handler.initialize()
+crop_predictor.load_model()
+
+@app.route('/')
+def index():
+    return render_template('index.html')
+
+@app.route('/api/regions', methods=['GET'])
+def get_regions():
+    try:
+        with open('data/regions.json', 'r') as f:
+            regions_data = json.load(f)
+        return jsonify(regions_data)
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/api/analyze', methods=['POST'])
+def analyze_region():
+    try:
+        data = request.json
+        bounds = data.get('bounds')
+        
+        if not bounds or len(bounds) != 4:
+            return jsonify({'error': 'Invalid bounds provided'}), 400
+        
+        processing_stages = []
+        
+        end_date = datetime.now()
+        start_date = end_date - timedelta(days=90)
+        
+        stage_start = datetime.now()
+        ndvi_data = gee_handler.get_ndvi_data(
+            bounds,
+            start_date.strftime('%Y-%m-%d'),
+            end_date.strftime('%Y-%m-%d')
+        )
+        stage_duration = (datetime.now() - stage_start).total_seconds()
+        processing_stages.append({
+            'name': 'Data Fetching from Satellite',
+            'status': 'completed',
+            'duration_seconds': round(stage_duration, 2),
+            'details': f"Fetched NDVI data from {ndvi_data.get('image_count', 0)} satellite images"
+        })
+        
+        stage_start = datetime.now()
+        features = gee_handler.extract_features(ndvi_data)
+        stage_duration = (datetime.now() - stage_start).total_seconds()
+        processing_stages.append({
+            'name': 'Preprocessing & Feature Extraction',
+            'status': 'completed',
+            'duration_seconds': round(stage_duration, 2),
+            'details': f"Extracted {len(features[0])} features including NDVI statistics and temporal data"
+        })
+        
+        stage_start = datetime.now()
+        crop_id, probabilities = crop_predictor.predict(features)
+        stage_duration = (datetime.now() - stage_start).total_seconds()
+        
+        if crop_id is None:
+            return jsonify({'error': 'Prediction failed'}), 500
+        
+        crop_info = crop_predictor.get_crop_info(crop_id)
+        confidence = probabilities[crop_id] * 100
+        
+        processing_stages.append({
+            'name': 'Model Prediction',
+            'status': 'completed',
+            'duration_seconds': round(stage_duration, 2),
+            'details': f"Predicted crop: {crop_info['name']} with {round(confidence, 2)}% confidence"
+        })
+        
+        lat_diff = abs(bounds[2] - bounds[0])
+        lon_diff = abs(bounds[3] - bounds[1])
+        area_hectares = lat_diff * lon_diff * 111 * 111 * 100
+        
+        area_statistics = crop_predictor.calculate_area_statistics(crop_id, area_hectares)
+        
+        stage_start = datetime.now()
+        crop_map_geojson = map_generator.generate_crop_map_geojson(bounds, area_statistics, crop_predictor)
+        stage_duration = (datetime.now() - stage_start).total_seconds()
+        processing_stages.append({
+            'name': 'Map Generation & Visualization',
+            'status': 'completed',
+            'duration_seconds': round(stage_duration, 2),
+            'details': f"Generated crop distribution map for {round(area_hectares, 2)} hectares"
+        })
+        
+        model_accuracy = crop_predictor.get_model_accuracy()
+        accuracy_improvement_suggestions = crop_predictor.get_improvement_suggestions(confidence)
+        
+        result = {
+            'success': True,
+            'processing_stages': processing_stages,
+            'model_performance': {
+                'current_accuracy': model_accuracy['accuracy'],
+                'baseline_accuracy': model_accuracy['baseline'],
+                'improvement_percentage': model_accuracy['improvement'],
+                'confidence_score': round(confidence, 2),
+                'model_type': model_accuracy['model_type'],
+                'feature_count': len(features[0])
+            },
+            'improvement_suggestions': accuracy_improvement_suggestions,
+            'primary_crop': {
+                'id': crop_id,
+                'name': crop_info['name'],
+                'color': crop_info['color'],
+                'confidence': round(confidence, 2)
+            },
+            'all_probabilities': [
+                {
+                    'crop_id': i,
+                    'crop_name': crop_predictor.get_crop_info(i)['name'],
+                    'probability': round(prob * 100, 2)
+                }
+                for i, prob in enumerate(probabilities)
+            ],
+            'area_statistics': area_statistics,
+            'total_area_hectares': round(area_hectares, 2),
+            'ndvi_data': ndvi_data,
+            'crop_map': crop_map_geojson,
+            'timestamp': datetime.now().isoformat()
+        }
+        
+        return jsonify(result)
+        
+    except Exception as e:
+        print(f"Analysis error: {str(e)}")
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/api/crop-info', methods=['GET'])
+def get_crop_info():
+    try:
+        with open('data/crop_data.json', 'r') as f:
+            crop_data = json.load(f)
+        return jsonify(crop_data)
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/health', methods=['GET'])
+def health_check():
+    return jsonify({
+        'status': 'healthy',
+        'gee_initialized': gee_handler.initialized,
+        'model_loaded': crop_predictor.model is not None
+    })
+
+@app.route('/api/save-locations', methods=['POST'])
+def save_locations():
+    try:
+        data = request.json
+        locations = data.get('locations', [])
+        
+        os.makedirs('data', exist_ok=True)
+        with open('data/saved_locations.json', 'w') as f:
+            json.dump({'locations': locations}, f, indent=2)
+        
+        return jsonify({'success': True, 'message': 'Locations saved successfully'})
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/api/get-locations', methods=['GET'])
+def get_locations():
+    try:
+        if os.path.exists('data/saved_locations.json'):
+            with open('data/saved_locations.json', 'r') as f:
+                data = json.load(f)
+            return jsonify(data)
+        else:
+            return jsonify({'locations': []})
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/api/export-satellite-image', methods=['POST'])
+def export_satellite_image():
+    try:
+        data = request.json
+        bounds = data.get('bounds')
+        crop_map = data.get('crop_map')
+        area_statistics = data.get('area_statistics')
+        locations = data.get('locations', [])
+        
+        if not bounds or not crop_map or not area_statistics:
+            return jsonify({'error': 'Missing required data'}), 400
+        
+        annotated_image = satellite_image_generator.generate_annotated_satellite_image(
+            bounds=bounds,
+            crop_map_data=crop_map,
+            area_statistics=area_statistics,
+            location_labels=locations,
+            width=1024,
+            height=768
+        )
+        
+        img_io = io.BytesIO()
+        annotated_image.save(img_io, 'PNG', quality=95)
+        img_io.seek(0)
+        
+        timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
+        filename = f'crop-analysis-satellite-{timestamp}.png'
+        
+        return send_file(
+            img_io,
+            mimetype='image/png',
+            as_attachment=True,
+            download_name=filename
+        )
+        
+    except Exception as e:
+        print(f"Error generating satellite image: {str(e)}")
+        import traceback
+        traceback.print_exc()
+        return jsonify({'error': str(e)}), 500
+
+if __name__ == '__main__':
+    port = int(os.getenv('PORT', 5000))
+    app.run(host='0.0.0.0', port=port, debug=False)
